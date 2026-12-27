@@ -38,13 +38,14 @@ export interface ViewOptions extends Pick<ReadOptions, 'budget' | 'notify'> {
   whole?: boolean
 }
 
-/** Reads these frames as views; the canvas's definitions are asked for only when one has to be rendered. */
+/** Reads these frames as views; the canvas's definitions are asked for only when one has to be rendered, which
+ *  `rendered` says, whatever came of it. */
 export function viewReader(
   db: SqlDatabase,
   ids: readonly string[],
   definitions: () => readonly ComponentDef[],
   options: ViewOptions,
-): (frame: StoredFrame) => ReadView {
+): (frame: StoredFrame) => ReadView & { rendered: boolean } {
   const kept = new Map(
     chunks(ids, STATEMENT_ROWS).flatMap((some) => frameDigestRows(db, some).map((row) => [row.frameId, row] as const)),
   )
@@ -52,9 +53,9 @@ export function viewReader(
   return (frame) => {
     const row = options.whole ? undefined : kept.get(frame.id)
     if (row?.source !== viewDigest(frame.html) || !JSON.parse(row.components).every(isHeld)) {
-      return renderedView(frame, definitions(), options)
+      return { ...renderedView(frame, definitions(), options), rendered: true }
     }
-    return { view: sourceView(frame, row.digest), chars: row.chars }
+    return { view: sourceView(frame, row.digest), chars: row.chars, rendered: false }
   }
 
   function isHeld([id, version]: [string, string]) {

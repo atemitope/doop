@@ -1,6 +1,6 @@
-import { describe, expect, it, vi } from 'vitest'
+import { describe, expect, it } from 'vitest'
 import { deleteFrameRow, frameDigestRows, writeComponent, writeFrameDigest } from '../actors/actor-db/rows.ts'
-import { renderedView, viewReader, type ReadView } from '../actors/actorViews.ts'
+import { renderedView, viewReader } from '../actors/actorViews.ts'
 import type { ComponentDef } from '../shared/components.ts'
 import { maxFrameViewBytes, maxWorkerSourceChars } from '../shared/frameViews.ts'
 import { wakingHtml } from '../shared/frameWake.ts'
@@ -64,16 +64,15 @@ describe.skipIf(sqliteUnavailable)('the digests kept beside the frames', () => {
   type Database = ReturnType<typeof db>
   const save = (to: Database, { id, rev, updatedAt, ...def }: ComponentDef) =>
     writeComponent(to, { id, rev, updatedAt, def: { ...def, id, rev, updatedAt } as never }, [])
-  /* a read as the actor makes it: what it worked out is kept afterwards. Says whether the frame was rendered */
+  /* a read as the actor makes it: what it worked out is kept afterwards */
   const read = (from: Database, html: string, defs = [badge], whole = false) => {
-    const definitions = vi.fn(() => defs)
-    const answer: ReadView = viewReader(from, ['f1'], definitions, { ...quiet, whole })({
+    const { digest, ...answer } = viewReader(from, ['f1'], () => defs, { ...quiet, whole })({
       id: 'f1',
       updatedAt: 7,
       html,
     })
-    if (answer.digest) writeFrameDigest(from, answer.digest)
-    return { view: answer.view, chars: answer.chars, rendered: definitions.mock.calls.length > 0 }
+    if (digest) writeFrameDigest(from, digest)
+    return answer
   }
 
   it('answers a frame it rendered before without rendering it again', () => {
@@ -134,6 +133,14 @@ describe.skipIf(sqliteUnavailable)('the digests kept beside the frames', () => {
       html: wakingHtml(REFERENCE, [badge], 'f1'),
     })
     expect(read(held, REFERENCE)).toMatchObject({ rendered: false, view })
+  })
+
+  it('says it rendered a frame of which it keeps no digest', () => {
+    const held = db()
+    const gone = REFERENCE.replace('cbadge0000', 'cgone00000')
+    for (let again = 0; again < 2; again++)
+      expect(read(held, gone)).toMatchObject({ rendered: true, view: { kind: 'unavailable' } })
+    expect(frameDigestRows(held, ['f1'])).toEqual([])
   })
 
   it('goes with the frame', () => {

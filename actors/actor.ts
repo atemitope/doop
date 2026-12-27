@@ -513,14 +513,18 @@ export class CanvasActor extends Actor<
       for (const id of ids) {
         const frame = stored.get(id)
         if (frame === 'later') break
-        const { view, digest, ...size } = frame
+        const { view, digest, rendered, ...size } = frame
           ? read(frame)
-          : { view: { frameId: id, kind: streaming.includes(id) ? 'unavailable' : 'missing' } as const, chars: 0 }
+          : {
+              view: { frameId: id, kind: streaming.includes(id) ? 'unavailable' : 'missing' } as const,
+              chars: 0,
+              rendered: false,
+            }
         if (digest) digests.push(digest)
         chars += size.chars
         if (answer.views.length && chars > VIEWS_ANSWER_CHARS) break
         answer.views.push(view)
-        if (!digest) continue
+        if (!rendered) continue
         await nextTurn()
         if (this.revision !== revision) break
       }
