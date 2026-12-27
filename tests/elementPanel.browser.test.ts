@@ -2,7 +2,7 @@ import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest'
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
-import type { Page } from 'puppeteer-core'
+import type { Frame as PuppeteerFrame, Page } from 'puppeteer-core'
 import { chooseSizing } from './imageSizing'
 import { findBrowserPath } from '../server/screenshot'
 import { fixtureUrl, pagePerTest, screenshotPath } from './browser'
@@ -2032,6 +2032,93 @@ describe.skipIf(!findBrowserPath())('element design controls', () => {
     await frame.waitForFunction(() => (document.querySelector('#scrub') as HTMLElement).style.aspectRatio === '80 / 40')
     await expect.poll(() => saved.html).toContain('aspect-ratio: 80 / 40')
   }, 15_000)
+  describe('spacing tokens', () => {
+    const options = '[data-slot="popover-content"] [role="option"]'
+    const style = (frame: PuppeteerFrame, property: string) =>
+      frame.$eval('#scrub', (el, name) => (el as HTMLElement).style.getPropertyValue(name), property)
+    const seedTokens = () =>
+      page.evaluate(() =>
+        (window as unknown as TokensWindow).elementPanelHarness.tokens([
+          { name: '--space-sm', type: 'spacing', value: '8px', order: 0, updatedAt: 0, updatedBy: 'Tester' },
+          { name: '--space-lg', type: 'spacing', value: '24px', order: 1, updatedAt: 0, updatedBy: 'Tester' },
+          { name: '--round', type: 'radius', value: '4px', order: 2, updatedAt: 0, updatedBy: 'Tester' },
+        ]),
+      )
+    async function pick(label: string, token: string) {
+      await page.click(`label:has(input[aria-label="${label}"]) button[aria-label="Use a token"]`)
+      await page.waitForSelector(options)
+      const names = await page.$$eval(options, (rows) => rows.map((row) => row.textContent ?? ''))
+      expect(names).toHaveLength(2)
+      await page.click(`${options}:nth-child(${names.findIndex((name) => name.includes(token)) + 1})`)
+      await page.waitForFunction((sel) => !document.querySelector(sel), {}, options)
+    }
+
+    it('binds padding by side and by axis, and gap on the axis the layout runs', async () => {
+      const frame = await seedScrubTarget('width:120px;flex-wrap:wrap;padding:4px 6px;gap:2px 3px')
+      await seedTokens()
+      await pick('Padding top', 'space-lg')
+      await expect.poll(() => style(frame, 'padding-top')).toBe('var(--space-lg)')
+      expect(await style(frame, 'padding-bottom')).toBe('4px')
+      await page.waitForSelector('[title="Bound to space-lg (24px)"]')
+
+      await page.click('[aria-label="Individual padding"]')
+      await pick('Horizontal padding', 'space-sm')
+      await expect.poll(() => style(frame, 'padding-left')).toBe('var(--space-sm)')
+      expect(await style(frame, 'padding-right')).toBe('var(--space-sm)')
+
+      await pick('Gap', 'space-sm')
+      await expect.poll(() => style(frame, 'column-gap')).toBe('var(--space-sm)')
+      expect(await style(frame, 'row-gap')).toBe('2px')
+      await pick('Line gap', 'space-lg')
+      await expect.poll(() => style(frame, 'row-gap')).toBe('var(--space-lg)')
+      await expect.poll(() => saved.html).toContain('padding-top: var(--space-lg)')
+    }, 20_000)
+
+    it('binds the row and column gap of a grid', async () => {
+      const frame = await seedScrubTarget(undefined, {
+        target: '<div id="scrub" style="display:grid;width:120px;gap:2px 3px">Scrub me</div>',
+      })
+      await seedTokens()
+      await pick('Row gap', 'space-sm')
+      await expect.poll(() => style(frame, 'row-gap')).toBe('var(--space-sm)')
+      expect(await style(frame, 'column-gap')).toBe('3px')
+      await pick('Column gap', 'space-lg')
+      await expect.poll(() => style(frame, 'column-gap')).toBe('var(--space-lg)')
+    }, 20_000)
+
+    it('reads a token on the padding shorthand, and detaching one side keeps the others', async () => {
+      const css = ':root{--space-sm:8px}'
+      const frame = await seedScrubTarget('width:120px;padding:var(--space-sm);gap:var(--space-sm)', { css })
+      await seedTokens()
+      const bound = '[title="Bound to space-sm (8px)"]'
+      /* four sides and the gap */
+      await expect.poll(() => page.$$eval(bound, (chips) => chips.length)).toBe(5)
+      /* the gap's comes first, then the padding's top */
+      const [, top] = await page.$$('button[aria-label="Detach from space-sm"]')
+      await top!.click()
+      await expect.poll(() => page.$$eval(bound, (chips) => chips.length)).toBe(4)
+      expect(await style(frame, 'padding-top')).toBe('8px')
+      expect(await style(frame, 'padding-right')).toBe('var(--space-sm)')
+      expect(await style(frame, 'padding-bottom')).toBe('var(--space-sm)')
+      expect(await style(frame, 'padding-left')).toBe('var(--space-sm)')
+      expect(await style(frame, 'gap')).toBe('var(--space-sm)')
+      /* what was saved still says so when it is opened again */
+      await expect.poll(() => saved.html).toContain('padding-top: 8px')
+      expect(saved.html).not.toMatch(/(padding-\w+|\w+-gap): ;/)
+    }, 20_000)
+
+    it('keeps the other sides on their token when one is typed over', async () => {
+      const css = ':root{--space-sm:8px}'
+      const frame = await seedScrubTarget('width:120px;padding:var(--space-sm);gap:3px', { css })
+      /* no token list: the fields show their numbers */
+      await number('Padding top', 30)
+      await expect.poll(() => style(frame, 'padding-top')).toBe('30px')
+      expect(await style(frame, 'padding-left')).toBe('var(--space-sm)')
+      await expect.poll(() => saved.html).toContain('padding-top: 30px')
+      expect(saved.html).not.toMatch(/padding-\w+: ;/)
+    }, 20_000)
+  })
+
   it("creates a token from a field with that field's value, and binds the field", async () => {
     const frame = await seedScrubTarget()
     await page.click('label:has(input[aria-label="Corner radius"]) button[aria-label="Use a token"]')

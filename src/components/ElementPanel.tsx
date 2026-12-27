@@ -32,7 +32,8 @@ import {
 import { flexSizeAxis } from '../lib/flexLayout'
 import { cn } from '@/lib/utils'
 import { LayerKindIcon } from './LayerKindIcon'
-import { FlexLayoutControls, PaddingControls } from './FlexLayoutControls'
+import { FlexLayoutControls, PaddingControls, type SpacingField } from './FlexLayoutControls'
+import { spacingLiteral, spacingPatch, spacingValue } from '../lib/spacing'
 import {
   Panel,
   PanelBody,
@@ -552,19 +553,15 @@ function parentLayout(info: ElementInfo): string {
   return p.display
 }
 
-/** The token a property is bound to inline, if any. */
 /** The properties the Fill and Stroke sections write: SVG paint on a vector,
  *  the box's background and border elsewhere. */
 function paintProperties(info: Pick<ElementInfo, 'vector'>) {
   return info.vector ? { fill: 'fill', stroke: 'stroke' } : { fill: 'background-color', stroke: 'border-color' }
 }
 
-function boundToken(
-  info: Pick<ElementInfo, 'inline'>,
-  property: string,
-  tokens: readonly DesignToken[],
-): DesignToken | undefined {
-  const name = aliasOf(info.inline[property] ?? '')
+/** The token an inline value binds its property to, if any. */
+function boundToken(value: string | undefined, tokens: readonly DesignToken[]): DesignToken | undefined {
+  const name = aliasOf(value ?? '')
   return name ? tokens.find((token) => token.name === name) : undefined
 }
 
@@ -856,6 +853,16 @@ type PaintInfo = Pick<ElementInfo, 'backgroundColor' | 'backgroundImage' | 'inli
 /* a stable empty list, so a canvas without tokens does not re-render the panel on every store update */
 const NO_TOKENS: readonly DesignToken[] = []
 
+/** What a field's token binding reads and writes when that is not one property by its name:
+ *  the two sides of an axis, or the gap along whichever way each picked layer runs. */
+interface TokenTarget<T> {
+  /** names the field among the panel's others */
+  key: string
+  value: (info: T) => string | undefined
+  bind: (info: T, value: string) => StylePatch
+  detach: (info: T) => StylePatch
+}
+
 /** A field bound to a token shows its name (`chip`); the menu beside it
  *  binds one (`menu`). A vector's paint lives on its shapes, so its token
  *  bindings do too. Swatches and values read as the frame's theme resolves them. */
@@ -865,42 +872,54 @@ function useTokenFields<T extends PaintInfo>(
   apply: (patch: (info: T) => StylePatch) => void,
 ) {
   const tokens = useStore((state) => state.canvas?.tokens ?? NO_TOKENS)
-  const bound = (property: string) =>
-    commonValue(selection, (info) =>
-      boundToken(info.vector ? { inline: { ...info.inline, ...info.vector.inline } } : info, property, tokens),
-    ) ?? undefined
   const theme = frameTheme(frame.html) ?? undefined
-  /* the property whose token menu is open: its button or the bound token's name opens it */
+  /* the field whose token menu is open: its button or the bound token's name opens it */
   const [picking, setPicking] = useState<string | null>(null)
-  const detach = (property: string, literal: (info: T) => string | null) => () =>
-    apply((el) => ({ [property]: literal(el) }))
-  const chip = (property: string, literal: (info: T) => string | null) =>
-    fieldToken(bound(property), tokens, theme, {
-      onDetach: detach(property, literal),
-      onPick: () => setPicking(property),
-      picking: picking === property,
-    })
-  const menu = (
+  const targetField = (target: TokenTarget<T>, types: readonly TokenType[], literal: (info: T) => string | null) => {
+    const bound = commonValue(selection, (info) => boundToken(target.value(info), tokens)) ?? undefined
+    const onDetach = () => apply(target.detach)
+    return {
+      token: fieldToken(bound, tokens, theme, {
+        onDetach,
+        onPick: () => setPicking(target.key),
+        picking: picking === target.key,
+      }),
+      trailing: (
+        <TokenMenu
+          canvasId={frame.canvasId}
+          types={types}
+          tokens={tokens}
+          theme={theme}
+          literal={commonValue(selection, literal)}
+          bound={bound}
+          open={picking === target.key}
+          onOpenChange={(open) => setPicking(open ? target.key : null)}
+          onPick={(name) => apply((info) => target.bind(info, `var(${name})`))}
+          onDetach={onDetach}
+        />
+      ),
+    }
+  }
+  const propertyField = (
     property: string,
     types: readonly TokenType[],
     literal: (info: T) => string | null,
     /** written with the binding: the side effects the literal control has */
     extra: StylePatch = {},
-  ) => (
-    <TokenMenu
-      canvasId={frame.canvasId}
-      types={types}
-      tokens={tokens}
-      theme={theme}
-      literal={commonValue(selection, literal)}
-      bound={bound(property)}
-      open={picking === property}
-      onOpenChange={(open) => setPicking(open ? property : null)}
-      onPick={(name) => apply(() => ({ [property]: `var(${name})`, ...extra }))}
-      onDetach={detach(property, literal)}
-    />
-  )
-  return { chip, menu }
+  ) =>
+    targetField(
+      {
+        key: property,
+        value: (info) => ({ ...info.inline, ...info.vector?.inline })[property],
+        bind: (_, value) => ({ [property]: value, ...extra }),
+        detach: (info) => ({ [property]: literal(info) }),
+      },
+      types,
+      literal,
+    )
+  const chip = (property: string, literal: (info: T) => string | null) => propertyField(property, [], literal).token
+  const menu = (...args: Parameters<typeof propertyField>) => propertyField(...args).trailing
+  return { chip, menu, targetField }
 }
 
 /* a color and its number (fill opacity, stroke width): the number's column
@@ -1331,7 +1350,24 @@ function DesignTab({
   const selection = picked ?? [info]
   const library = useCanvasFonts((state) => state.fonts)
   const customFamilies = libraryFamilies(library)
-  const { chip, menu } = useTokenFields(frame, selection, apply)
+  const { chip, menu, targetField } = useTokenFields(frame, selection, apply)
+  const spacingField: SpacingField = (key, properties) => {
+    const written = (el: ElementInfo) => commonValue(properties(el), (property) => spacingValue(el, property) ?? '')
+    const literal = (el: ElementInfo) => commonValue(properties(el), (property) => spacingLiteral(el, property))
+    return {
+      ...targetField(
+        {
+          key,
+          value: (el) => written(el) ?? undefined,
+          bind: (el, value) => spacingPatch(el, properties(el), value),
+          detach: (el) => spacingPatch(el, properties(el), literal(el) ?? '0px'),
+        },
+        ['spacing'],
+        literal,
+      ),
+      onCommit: (value) => apply((el) => spacingPatch(el, properties(el), `${Math.max(0, value)}px`)),
+    }
+  }
   /* a library family offers only the weights it was uploaded with; picking
      one it lacks would just show the browser's faux bold */
   const weights = familyWeights(library, fontName(info.fontFamily)) ?? WEIGHTS
@@ -1557,7 +1593,7 @@ function DesignTab({
                   value={common((el) => el.rowGap ?? 0)}
                   placeholder={placeholder}
                   unit="px"
-                  onCommit={(v) => apply({ 'row-gap': `${Math.max(0, v)}px` })}
+                  {...spacingField('row-gap', () => ['row-gap'])}
                 />
                 <NumberField
                   label={t('inspector.columnGap')}
@@ -1565,15 +1601,15 @@ function DesignTab({
                   value={common((el) => el.columnGap ?? 0)}
                   placeholder={placeholder}
                   unit="px"
-                  onCommit={(v) => apply({ 'column-gap': `${Math.max(0, v)}px` })}
+                  {...spacingField('column-gap', () => ['column-gap'])}
                 />
               </PropertyRow>
             )}
-            <PaddingControls selection={selection} apply={apply} />
+            <PaddingControls selection={selection} spacingField={spacingField} />
           </>
         )}
       </PropertySection>
-      {isFlex && <FlexLayoutControls selection={selection} apply={apply} />}
+      {isFlex && <FlexLayoutControls selection={selection} apply={apply} spacingField={spacingField} />}
       <PropertySection
         title={t('inspector.sectionAppearance')}
         action={
