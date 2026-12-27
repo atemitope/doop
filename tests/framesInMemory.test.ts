@@ -21,7 +21,8 @@ import {
 import { mappedBrowserSource } from '../server/browserSource.ts'
 import { sentWhole } from '../server/frameViews.ts'
 import prepare from '../server/pageFrameWorker.ts'
-import { packWithDigest, viewDigest } from '../server/viewDigest.ts'
+import { packWithDigest } from '../server/viewDigest.ts'
+import { viewDigest } from '../shared/viewDigest.ts'
 import { currentFrameMap, frameMapOf, keepFrameMap, standingMap } from '../server/frameMaps.ts'
 import { onOperation } from '../server/workBudget.ts'
 
