@@ -287,7 +287,8 @@ page: [INDEX.md](INDEX.md).
   `set_token_themes`, mirrored on the resident agent; the Layers panel's Tokens tab
   (`TokensPanel.tsx`) and token menus on the Design panel's fields: colors, radius, padding, gap, font family, size and
   weight, all one system. Padding and gap read a token through their shorthand, and an edit to one side writes the
-  others out (`src/lib/spacing.ts`), since the browser would save them empty. Gradient stops bind colours individually. Editing the angle, centre or positions keeps
+  others out (`src/lib/spacing.ts`), since the browser would save them empty: as the token, or in px when it holds
+  several lengths. On a component's linked part only the edited side is sent. Gradient stops bind colours individually. Editing the angle, centre or positions keeps
   inline `var()` bindings. Every token-bindable field, a dropdown included, shows its `{}` menu button inside it
   on hover, at the same place left of its end mark (unit or chevron); tokens are picked there only, never from a
   dropdown's own list. A field bound to a token shows the token's name in a pill where the value's text sits, and

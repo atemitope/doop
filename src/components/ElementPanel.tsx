@@ -1249,6 +1249,7 @@ function PickedDesign({ frame, picks, guarded = false }: { frame: Frame; picks: 
           selector={primary.selector}
           info={primary.info}
           layers={layers}
+          linkedParts={guarded}
           editablePaint={selected?.paint}
           apply={(styles) =>
             change(
@@ -1336,12 +1337,15 @@ function DesignTab({
   apply,
   editGeometry,
   layers,
+  linkedParts = false,
   editablePaint,
 }: {
   frame: Frame
   selector: string
   info: ElementInfo
   layers?: InspectedLayer[]
+  /** the layers are parts of component instances */
+  linkedParts?: boolean
   editablePaint?: PartSelection['paint']
   apply: (styles: LayerStyles) => void
   editGeometry: (edit: GeometryEdit) => void
@@ -1359,13 +1363,13 @@ function DesignTab({
         {
           key,
           value: (el) => written(el) ?? undefined,
-          bind: (el, value) => spacingPatch(el, properties(el), value),
-          detach: (el) => spacingPatch(el, properties(el), literal(el) ?? '0px'),
+          bind: (el, value) => spacingPatch(el, properties(el), value, linkedParts),
+          detach: (el) => spacingPatch(el, properties(el), literal(el) ?? '0px', linkedParts),
         },
         ['spacing'],
         literal,
       ),
-      onCommit: (value) => apply((el) => spacingPatch(el, properties(el), `${Math.max(0, value)}px`)),
+      onCommit: (value) => apply((el) => spacingPatch(el, properties(el), `${Math.max(0, value)}px`, linkedParts)),
     }
   }
   /* a library family offers only the weights it was uploaded with; picking

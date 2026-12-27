@@ -6,6 +6,7 @@ import type { Frame as PuppeteerFrame, Page } from 'puppeteer-core'
 import { chooseSizing } from './imageSizing'
 import { findBrowserPath } from '../server/screenshot'
 import { fixtureUrl, pagePerTest, screenshotPath } from './browser'
+import type { PropertyCommand } from '../shared/componentPropertyCommand'
 import type { DesignToken } from '../shared/designTokens'
 import type { Frame } from '../shared/types'
 import type { ElementInfo, GeometryEdit } from '../src/lib/frameBridge'
@@ -41,6 +42,8 @@ describe.skipIf(!findBrowserPath())('element design controls', () => {
   let page: Page
   let saved: Frame
   let framePatches: Partial<Frame>[] = []
+  /* what the panel sent for a component's linked parts */
+  let partCommands: PropertyCommand[] = []
   let seedId = 0
   let uploadStatus = 200
   let uploadGate: Promise<void> | null = null
@@ -57,6 +60,7 @@ describe.skipIf(!findBrowserPath())('element design controls', () => {
 
   beforeEach(async () => {
     framePatches = []
+    partCommands = []
     seedId = 0
     uploadStatus = 200
     uploadGate = null
@@ -90,6 +94,15 @@ describe.skipIf(!findBrowserPath())('element design controls', () => {
             results: tokens.map((t: { name: string }) => ({ name: t.name, result: 'created' })),
             tokens,
           }),
+        })
+        return
+      }
+      if (new URL(request.url()).pathname === '/api/frames/f/component-property') {
+        partCommands.push(JSON.parse(request.postData()!).command)
+        await request.respond({
+          status: 200,
+          contentType: 'application/json',
+          body: JSON.stringify({ kind: 'committed', changed: false, version: 0 }),
         })
         return
       }
@@ -2116,6 +2129,76 @@ describe.skipIf(!findBrowserPath())('element design controls', () => {
       expect(await style(frame, 'padding-left')).toBe('var(--space-sm)')
       await expect.poll(() => saved.html).toContain('padding-top: 30px')
       expect(saved.html).not.toMatch(/padding-\w+: ;/)
+    }, 20_000)
+  })
+
+  describe('spacing tokens beyond one length on one layer', () => {
+    it('keeps the other sides of a token that holds several equal lengths', async () => {
+      const css = ':root{--box:8px 8px}'
+      const frame = await seedScrubTarget('width:120px;padding:var(--box);gap:var(--box)', { css })
+      const laidOut = (property: string) =>
+        frame.$eval('#scrub', (el, name) => getComputedStyle(el).getPropertyValue(name), property)
+      await number('Padding top', 30)
+      await expect.poll(() => laidOut('padding-top')).toBe('30px')
+      expect(await laidOut('padding-right')).toBe('8px')
+      expect(await laidOut('padding-bottom')).toBe('8px')
+      expect(await laidOut('padding-left')).toBe('8px')
+      await number('Gap', 20)
+      await expect.poll(() => laidOut('column-gap')).toBe('20px')
+      expect(await laidOut('row-gap')).toBe('8px')
+    }, 20_000)
+
+    it('changes one side of many linked parts at once, sending only that side', async () => {
+      const ids = ['inst01', 'inst02', 'inst03', 'inst04', 'inst05', 'inst06']
+      const card = (attrs: string) =>
+        `<div data-doop-part="r" ${attrs} style="display:flex;width:120px;padding:var(--space)">Card</div>`
+      const html = `<!doctype html><html><head><style>:root{--space:8px}</style></head><body data-seed="linked">
+        ${ids.map((id) => card(`data-doop-instance="card" data-doop-rev="1" data-doop-id="${id}"`)).join('')}
+      </body></html>`
+      saved = { ...saved, html }
+      await page.evaluate(
+        (frame, template) => {
+          window.elementPanelHarness.seed(frame)
+          const store = window.commentPositionStore.getState()
+          const def = {
+            id: 'card',
+            name: 'Card',
+            description: '',
+            template,
+            css: '',
+            rawCss: '',
+            head: [],
+            props: [],
+            slots: [],
+            rev: 1,
+            mainFrameId: 'main',
+            createdAt: 1,
+            updatedAt: 1,
+            updatedBy: 'Tester',
+          }
+          store.setCanvas({ ...store.canvas!, propertyWriter: 'server', components: [def] })
+        },
+        saved,
+        card(''),
+      )
+      const frame = (await (await page.$('iframe'))!.contentFrame())!
+      await frame.waitForSelector('body[data-seed="linked"]')
+      /* the paths a click would pick them by */
+      await page.evaluate((count) => {
+        const path = (nth: number) => `body:nth-of-type(1) > div:nth-of-type(${nth})`
+        window.elementPanelHarness.select(path(1))
+        for (let nth = 2; nth <= count; nth++) window.elementPanelHarness.pickAlso(path(nth))
+      }, ids.length)
+      await expect.poll(() => page.evaluate(() => window.elementPanelHarness.picked())).toHaveLength(6)
+      await page.waitForSelector('[aria-label="Individual padding"]')
+      await page.click('[aria-label="Individual padding"]')
+      await number('Padding top', 30)
+      await expect.poll(() => partCommands).toHaveLength(1)
+      const [command] = partCommands
+      const changes = command?.type === 'edit-component-batch' ? command.changes : []
+      expect(changes.map((change) => ('field' in change ? [change.instanceId, change.field] : change.type))).toEqual(
+        ids.map((id) => [id, { style: 'padding-top' }]),
+      )
     }, 20_000)
   })
 

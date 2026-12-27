@@ -6,6 +6,7 @@ const info = (over: Partial<SpacingInfo> = {}): SpacingInfo => ({
   padding: [8, 8, 8, 8],
   rowGap: 8,
   columnGap: 8,
+  spacingVars: {},
   ...over,
 })
 /* how the runtime reports a shorthand holding a var(): the sides are there, and empty */
@@ -35,9 +36,24 @@ describe('spacingValue', () => {
     expect([spacingValue(el, 'row-gap'), spacingValue(el, 'column-gap')]).toEqual(['var(--a)', 'var(--b)'])
   })
 
-  it('does not give a side a token that holds several lengths', () => {
-    const el = info({ inline: { ...pendingPadding, padding: 'var(--box)' }, padding: [8, 12, 8, 12] })
-    expect(spacingValue(el, 'padding-right')).toBe('12px')
+  it.each([
+    ['var(--box)', { '--box': '8px 12px' }, [8, 12, 8, 12], '12px'],
+    /* the same on every side, so the layout does not tell */
+    ['var(--box)', { '--box': '8px 8px' }, [8, 8, 8, 8], '8px'],
+    ['var(--none, 8px 8px)', { '--none': '' }, [8, 8, 8, 8], '8px'],
+    ['var(--none, var(--box))', { '--none': '', '--box': '8px 8px' }, [8, 8, 8, 8], '8px'],
+    ['var(--box) var(--one)', { '--box': '8px 8px', '--one': '4px' }, [8, 8, 4, 8], '8px'],
+  ] as const)('does not give a side a token that holds several lengths: %s', (padding, spacingVars, laidOut, right) => {
+    const el = info({ inline: { ...pendingPadding, padding }, spacingVars, padding: [...laidOut] })
+    expect(spacingValue(el, 'padding-right')).toBe(right)
+  })
+
+  it.each([
+    ['var(--one)', { '--one': '8px' }],
+    ['var(--sum)', { '--sum': 'calc(4px + 4px)' }],
+    ['var(--one, 4px 4px)', { '--one': '8px' }],
+  ])('gives a side a token that holds one length: %s', (padding, spacingVars) => {
+    expect(spacingValue(info({ inline: { ...pendingPadding, padding }, spacingVars }), 'padding-right')).toBe(padding)
   })
 
   it('is undefined for spacing that is not written inline', () => {
@@ -59,6 +75,11 @@ describe('spacingPatch', () => {
       'padding-bottom': 'var(--a)',
       'padding-left': 'var(--b)',
     })
+  })
+
+  it("sends only the edited side of a linked part, whose component's shorthand stays", () => {
+    const el = info({ inline: { ...pendingPadding, padding: 'var(--a)' } })
+    expect(spacingPatch(el, ['padding-top'], '10px', true)).toEqual({ 'padding-top': '10px' })
   })
 
   it('keeps the other axis of a gap holding a token', () => {

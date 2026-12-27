@@ -11,7 +11,7 @@ const PADDING = ['padding-top', 'padding-right', 'padding-bottom', 'padding-left
 const GAP = ['row-gap', 'column-gap'] as const
 
 export type SpacingProperty = (typeof PADDING)[number] | (typeof GAP)[number]
-export type SpacingInfo = Pick<ElementInfo, 'inline' | 'padding' | 'rowGap' | 'columnGap'>
+export type SpacingInfo = Pick<ElementInfo, 'inline' | 'padding' | 'rowGap' | 'columnGap' | 'spacingVars'>
 
 const isGap = (property: SpacingProperty) => property === 'row-gap' || property === 'column-gap'
 
@@ -29,6 +29,16 @@ function shorthandParts(value: string): string[] {
     } else part += char
   }
   return part ? [...parts, part] : parts
+}
+
+/** Whether a part of a shorthand is several lengths once its token is read ("8px 12px"),
+ *  which no single side can take. */
+function holdsSeveral(part: string, vars: SpacingInfo['spacingVars']): boolean {
+  const [, name = '', fallback = ''] = /^var\(\s*(--[^\s,)]+)\s*(?:,(.*))?\)$/s.exec(part) ?? []
+  if (!name) return false
+  if (vars[name]) return shorthandParts(vars[name]).length > 1
+  const spare = shorthandParts(fallback)
+  return spare.length > 1 || spare.some((value) => holdsSeveral(value, vars))
 }
 
 /** The spacing as it is laid out, in px: what a field shows and a detached token leaves. */
@@ -50,19 +60,24 @@ export function spacingValue(info: SpacingInfo, property: SpacingProperty): stri
   const shorthand = info.inline[isGap(property) ? 'gap' : 'padding']
   if (!shorthand) return undefined
   const parts = shorthandParts(shorthand)
-  const sides: readonly SpacingProperty[] = isGap(property) ? GAP : PADDING
-  /* one token can hold several lengths ("8px 12px"), which no single side can take */
-  if (parts.length === 1 && new Set(sides.map((side) => spacingLiteral(info, side))).size > 1)
-    return spacingLiteral(info, property)
+  /* the parts no longer line up with the sides */
+  if (parts.some((part) => holdsSeveral(part, info.spacingVars))) return spacingLiteral(info, property)
   /* CSS's own fill-in: a missing left repeats the right, a missing bottom the top */
+  const sides: readonly SpacingProperty[] = isGap(property) ? GAP : PADDING
   const index = sides.indexOf(property)
   return parts[index] ?? parts[index - 2] ?? parts[0]
 }
 
-/** The styles that set these sides or axes to a value and leave the others as they are. */
-export function spacingPatch(info: SpacingInfo, properties: readonly SpacingProperty[], value: string): StylePatch {
+/** The styles that set these sides or axes to a value and leave the others as they are. A linked
+ *  part's styles are saved beside its component's, whose shorthand stays: only the edit is sent. */
+export function spacingPatch(
+  info: SpacingInfo,
+  properties: readonly SpacingProperty[],
+  value: string,
+  linked = false,
+): StylePatch {
   const patch: StylePatch = {}
-  for (const property of properties) {
+  for (const property of linked ? [] : properties) {
     for (const sibling of isGap(property) ? GAP : PADDING) {
       const kept = info.inline[sibling] === '' ? spacingValue(info, sibling) : undefined
       if (kept) patch[sibling] = kept
