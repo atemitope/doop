@@ -418,6 +418,63 @@ describe('colors a component leaves without a dark value', () => {
     expect(await heard(css)).toEqual([])
   })
 
+  const dark = '[data-doop-theme="dark"]'
+  const labels = '<div class="btn"><b class="label">A</b><i class="primary"><b class="label">B</b></i></div>'
+
+  it.each([
+    ['a border whose dark rule rounds it', `.btn{border:1px solid #222}${dark} .btn{border-radius:8px}`],
+    ['a border whose dark rule colors one side', `.btn{border:1px solid #222}${dark} .btn{border-top-color:#ddd}`],
+    ['a background whose dark rule sizes it', `.btn{background:#222}${dark} .btn{background-size:cover}`],
+    [
+      'a gradient whose dark rule colors what is under it',
+      `.btn{background:linear-gradient(#222, #222)}${dark} .btn{background-color:#ddd}`,
+    ],
+    ['an outline whose dark rule moves it', `.btn{outline:1px solid #222}${dark} .btn{outline-offset:2px}`],
+    ['an element its dark rule reaches only in some places', `.label{color:#222}${dark} .primary .label{color:#ddd}`],
+    [
+      'an element its dark rule reaches only on wide screens',
+      `.btn{color:#222}@media (min-width:900px){${dark} .btn{color:#ddd}}`,
+    ],
+    ['an important color its dark rule does not beat', `.btn{color:#222!important}${dark} .btn{color:#ddd}`],
+    ['a mixture of fixed colors', '.btn{color:color-mix(in srgb, #222, transparent)}'],
+    ['a color made from a fixed one', '.btn{color:rgb(from #222 r g b / 0.5)}'],
+  ])('names %s', async (_, css) => {
+    expect(await heard(css, { html: labels })).toEqual([
+      expect.stringMatching(/hardcodes 1 color with .*(#222222|#222 )/),
+    ])
+  })
+
+  it.each([
+    ['a side its dark rule colors with the rest', `.btn{border-top:1px solid #222}${dark} .btn{border-color:#ddd}`],
+    [
+      'a border whose dark rules color every side',
+      `.btn{border:1px solid #222}${dark} .btn{border-block-color:#ddd;border-top-color:#ddd;border-right-color:#ddd;border-bottom-color:#ddd;border-left-color:#ddd}`,
+    ],
+    ['a dark rule written from the document root', `.btn .label{color:#222}html${dark} .btn  .label{color:#ddd}`],
+    ['a dark rule for the same screens', `@media (min-width:900px){.btn{color:#222}${dark} .btn{color:#ddd}}`],
+    [
+      'a screen its dark rule reaches on every other too',
+      `@media (min-width:900px){.btn{color:#222}}${dark} .btn{color:#ddd}`,
+    ],
+    [
+      'a mixture with a token or a color that follows the text',
+      '.btn{color:color-mix(in srgb, #222, var(--color-ink));fill:color-mix(in srgb, color-mix(in srgb, #222, currentColor), #333)}',
+    ],
+  ])('says nothing about %s', async (_, css) => {
+    expect(await heard(css, { html: labels })).toEqual([])
+  })
+
+  it('lets only an important dark rule for that element change a style attribute', async () => {
+    const html = '<div><button class="btn" style="color:#222">Go</button></div>'
+    const important = `${dark} .btn{color:#ddd!important}`
+    expect(await heard(important, { html })).toEqual([])
+    expect(await heard(`div{display:flex}${dark} div > .btn{color:#ddd!important}`, { html })).toEqual([])
+    expect(await heard(`${dark} .btn{color:#ddd}`, { html })).toHaveLength(1)
+    expect(await heard(`${dark} .btn:hover{color:#ddd!important}`, { html })).toHaveLength(1)
+    expect(await heard(`${dark} div{color:#ddd!important}`, { html })).toHaveLength(1)
+    expect(await heard(important, { html: html.replace('#222', '#222!important') })).toHaveLength(1)
+  })
+
   it('stays quiet on a canvas without a dark theme', async () => {
     expect(await heard('.btn{color:#222}', { themes: [] })).toEqual([])
     expect(await heard('.btn{color:#222}', { themes: ['dense'] })).toEqual([])

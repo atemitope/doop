@@ -39,15 +39,26 @@ export function spelled(value: string): string {
   return (text.startsWith('#') && normalHex(text)) || text
 }
 
-/** A value without its calls whose name `drops` picks, whatever is nested in them. */
-export function withoutCalls(value: string, drops: (before: string) => boolean): string {
+/** A value without its calls whose name `drops` picks, whatever is nested in them. One whose
+ *  content `keeps` picks stays. */
+export function withoutCalls(
+  value: string,
+  drops: (before: string) => boolean,
+  keeps: (inside: string) => boolean = () => false,
+): string {
   let kept = ''
+  let inside = ''
   let depth = 0
   let before = ''
   for (const piece of value.split(/([()])/)) {
-    if (depth) depth += piece === '(' ? 1 : piece === ')' ? -1 : 0
-    else if (piece === '(' && drops(before)) depth = 1
-    else kept += piece
+    if (depth) {
+      depth += piece === '(' ? 1 : piece === ')' ? -1 : 0
+      if (depth) inside += piece
+      else if (keeps(inside)) kept += `(${inside})`
+    } else if (piece === '(' && drops(before)) {
+      depth = 1
+      inside = ''
+    } else kept += piece
     before = piece
   }
   return kept

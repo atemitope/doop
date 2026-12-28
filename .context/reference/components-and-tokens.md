@@ -212,8 +212,9 @@ page: [INDEX.md](INDEX.md).
   values inside a calculation and tokens that change with the theme are left out.
   On a canvas with a dark theme (`dark`, or a name with that word, such as `brand-dark`) a second note names the colors,
   shadows included, that stay as they are in it (`server/themeLiterals.ts`), with the token that holds the color
-  when one does. A color is left out when the component sets the same property on the same element under
-  `[data-doop-theme="dark"]`, or a token holds it in every theme.
+  when one does. A color is left out when a rule with the same selector replaces it under
+  `[data-doop-theme="dark"]` (a style attribute's: an important rule that matches its element), or a token holds it in
+  every theme.
   `get_canvas` and the resident kickoff say a canvas has no tokens yet (`NO_TOKENS_BRIEF`).
   `upload_asset` states its per-minute limit and its refusal says when to retry. Tests:
   `reuseNotes.test.ts`.

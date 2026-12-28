@@ -179,12 +179,6 @@ export function frameReuseNotes(canvas: ReviewedCanvas, frame: ReviewedFrame): s
   return [...notes, ...repeats, ...tokenNotes(canvas, frame)]
 }
 
-/** The CSS a component's author wrote, its style attributes as rules at the end. */
-function componentCss(def: ComponentDef): string {
-  const inline = authoredCss(def.template).inline.map((style) => `*{${style}}`)
-  return [def.rawCss, ...inline].join('\n')
-}
-
 /** The colors a component hardcodes that stay as they are in the canvas's dark theme. One a token
  *  holds in every theme is left to componentTokenNotes. */
 function darkThemeNotes(canvas: ReviewedCanvas, def: ComponentDef): string[] {
@@ -193,7 +187,7 @@ function darkThemeNotes(canvas: ReviewedCanvas, def: ComponentDef): string[] {
   const tokens = canvas.tokens ?? []
   const constant = tokensByValue(tokens, canvas.tokenThemes ?? [])
   const byValue = tokensByValue(tokens, [])
-  const colors = themelessColors(componentCss(def), dark).filter(({ value }) => !constant.has(`color ${value}`))
+  const colors = themelessColors(def.rawCss, def.template, dark).filter(({ value }) => !constant.has(`color ${value}`))
   if (!colors.length) return []
   const named = colors
     .slice(0, NAMED_LITERALS)
@@ -209,7 +203,8 @@ function darkThemeNotes(canvas: ReviewedCanvas, def: ComponentDef): string[] {
 
 /** What a component's CSS and style attributes hardcode that the canvas has as tokens. */
 function componentTokenNotes(canvas: ReviewedCanvas, def: ComponentDef): string[] {
-  const literals = tokenLiterals(componentCss(def), canvas.tokens ?? [], canvas.tokenThemes)
+  const inline = authoredCss(def.template).inline.map((style) => `*{${style}}`)
+  const literals = tokenLiterals([def.rawCss, ...inline].join('\n'), canvas.tokens ?? [], canvas.tokenThemes)
   if (!literals.length) return []
   const pairs = literals
     .slice(0, NAMED_LITERALS)
