@@ -10,12 +10,12 @@ import {
 import {
   billedSeats,
   isWorkspaceActive,
-  parseSeats,
   workspaceStatusFrom,
   TEAM_SEAT_PRICE,
   seatPerMonth,
   formatUsd,
 } from '../shared/billing.ts'
+import { workspaceRoutes } from '../shared/api/workspaces.ts'
 
 /**
  * Billing-gated workspaces: with Stripe configured a fresh workspace cannot
@@ -58,13 +58,11 @@ describe('plan catalogue', () => {
     expect(billedSeats(5, 2)).toBe(5)
     expect(billedSeats(2, 5)).toBe(5)
     expect(billedSeats(1, 0)).toBe(1)
-    expect([parseSeats(3), parseSeats(0), parseSeats(501), parseSeats(2.5), parseSeats('3')]).toEqual([
-      3,
-      null,
-      null,
-      null,
-      null,
-    ])
+  })
+
+  it('takes a whole number of seats, from 1 to 500', () => {
+    const { body } = workspaceRoutes['PUT /api/workspaces/:id/billing/seats']
+    expect([3, 0, 501, 2.5, '3'].filter((seats) => body.safeParse({ seats }).success)).toEqual([3])
   })
 
   it('folds Stripe statuses into the product’s', () => {
@@ -123,6 +121,23 @@ describe('workspaces behind Stripe', () => {
     })
     expect(move.status).toBe(402)
     expect((await (await owner.get('/api/me')).json()).plan).toBe('free')
+  })
+
+  it('goes by the plan the database holds, for the workspace, its owner and its canvases', async () => {
+    const standing = async () => {
+      const [page, me, create] = await Promise.all([
+        owner.get(`/api/workspaces/${workspaceId}`),
+        owner.get('/api/me'),
+        owner.post('/api/canvases', { name: 'By hand', workspaceId }),
+      ])
+      if (create.ok) await owner.delete(`/api/canvases/${(await create.json()).id}`)
+      return [(await page.json()).active, (await me.json()).plan, create.status]
+    }
+    expect(await standing()).toEqual([false, 'free', 402])
+    await server.sql(`update workspaces set status = 'active', plan = 'team' where id = '${workspaceId}'`)
+    expect(await standing()).toEqual([true, 'team', 200])
+    await server.sql(`update workspaces set status = 'inactive', plan = null where id = '${workspaceId}'`)
+    expect(await standing()).toEqual([false, 'free', 402])
   })
 
   it('rejects an unsigned webhook', async () => {
