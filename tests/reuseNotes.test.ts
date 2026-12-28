@@ -424,6 +424,7 @@ describe('colors a component leaves without a dark value', () => {
   it.each([
     ['a border whose dark rule rounds it', `.btn{border:1px solid #222}${dark} .btn{border-radius:8px}`],
     ['a border whose dark rule colors one side', `.btn{border:1px solid #222}${dark} .btn{border-top-color:#ddd}`],
+    ['a border whose dark rule colors one axis', `.btn{border:1px solid #222}${dark} .btn{border-inline-color:#ddd}`],
     ['a background whose dark rule sizes it', `.btn{background:#222}${dark} .btn{background-size:cover}`],
     [
       'a gradient whose dark rule colors what is under it',
@@ -449,6 +450,18 @@ describe('colors a component leaves without a dark value', () => {
     [
       'a border whose dark rules color every side',
       `.btn{border:1px solid #222}${dark} .btn{border-block-color:#ddd;border-top-color:#ddd;border-right-color:#ddd;border-bottom-color:#ddd;border-left-color:#ddd}`,
+    ],
+    [
+      'a border whose dark rules color both axes',
+      `.btn{border:1px solid #222}${dark} .btn{border-inline-color:#ddd;border-block-color:#ddd}`,
+    ],
+    [
+      'a border whose dark rules name its sides both ways',
+      `.btn{border:1px solid #222}${dark} .btn{border-inline-color:#ddd;border-top-color:#ddd;border-bottom-color:#ddd}`,
+    ],
+    [
+      'a side its dark rule names the other way',
+      `.btn{border-left:1px solid #222}${dark} .btn{border-inline-start-color:#ddd}`,
     ],
     ['a dark rule written from the document root', `.btn .label{color:#222}html${dark} .btn  .label{color:#ddd}`],
     ['a dark rule for the same screens', `@media (min-width:900px){.btn{color:#222}${dark} .btn{color:#ddd}}`],

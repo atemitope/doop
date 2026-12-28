@@ -86,17 +86,24 @@ function ruleBlock(rule: Rule, outer: Block, numbered: (name: string) => number)
   }
 }
 
-const SIDES = ['top', 'right', 'bottom', 'left']
-const LOGICAL_SIDES = ['inline-start', 'inline-end', 'block-start', 'block-end']
 const BORDER = /^border(?:-(top|right|bottom|left|(?:inline|block)(?:-(?:start|end))?))?(?:-color)?$/
+/** The sides of a border each name stands for, the logical ones as in a page read left to right. */
+const SIDES: Record<string, string[]> = {
+  '': ['top', 'right', 'bottom', 'left'],
+  inline: ['left', 'right'],
+  'inline-start': ['left'],
+  'inline-end': ['right'],
+  block: ['top', 'bottom'],
+  'block-start': ['top'],
+  'block-end': ['bottom'],
+}
 
 /** The colors a property sets: `border-top` sets one of the four `border` does, `border-radius` none of them. */
 function colorsSetBy(property: string): string[] {
   const border = BORDER.exec(property)
   if (border) {
-    const side = border[1]
-    if (!side) return [...SIDES, ...LOGICAL_SIDES].map((each) => `border-${each}`)
-    return side === 'inline' || side === 'block' ? [`border-${side}-start`, `border-${side}-end`] : [`border-${side}`]
+    const side = border[1] ?? ''
+    return (SIDES[side] ?? [side]).map((each) => `border-${each}`)
   }
   if (property === 'background') return ['background', 'background-image']
   return [property.startsWith('--') ? property : property.replace(/-color$/, '')]
@@ -105,8 +112,7 @@ function colorsSetBy(property: string): string[] {
 /** The colors a declaration has to have replaced for none of its own to show. */
 function colorsShownBy(property: string, value: string): string[] {
   if (property === 'background') return [/gradient\(/i.test(value) ? 'background-image' : 'background']
-  /* the logical sides are the same four */
-  return /^border(?:-color)?$/.test(property) ? SIDES.map((side) => `border-${side}`) : colorsSetBy(property)
+  return colorsSetBy(property)
 }
 
 /** The fixed colors a declaration's value names. */
