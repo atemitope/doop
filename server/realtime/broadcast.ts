@@ -2,14 +2,22 @@ import { WebSocket } from 'ws'
 import { withWireComponents } from '../../shared/components.ts'
 import { canvasPages, framePageId } from '../../shared/pages.ts'
 import { setImmediate as nextTurn } from 'node:timers/promises'
-import { store } from '../store.ts'
-import * as actions from '../actions.ts'
-import { roomSendsHtml } from '../roomFrames.ts'
+import { store } from '../canvas/store.ts'
+import * as actions from '../canvas/actions.ts'
+import { roomSendsHtml } from '../canvas/frames/roomFrames.ts'
 import type { Actor, Canvas, Frame, Presence, ServerMessage, WireCanvas, WireFrame } from '../../shared/types.ts'
-import { carriesHtml, frameMeta, htmlKey, htmlLoaded, loadedHtmlLength, rendersOnRead, withHtml } from '../frameHtml.ts'
-import { MAX_PARSE_HERE } from '../frameMaps.ts'
-import { legacyFrame, legacyRestyles, type LegacyFrame } from '../legacyFrames.ts'
-import { writtenFrames, type WrittenFrames } from '../writeOut.ts'
+import {
+  carriesHtml,
+  frameMeta,
+  htmlKey,
+  htmlLoaded,
+  loadedHtmlLength,
+  rendersOnRead,
+  withHtml,
+} from '../canvas/frames/frameHtml.ts'
+import { MAX_PARSE_HERE } from '../canvas/frames/frameMaps.ts'
+import { legacyFrame, legacyRestyles, type LegacyFrame } from '../canvas/frames/legacyFrames.ts'
+import { writtenFrames, type WrittenFrames } from '../canvas/frames/writeOut.ts'
 import { type Conn, room } from './rooms.ts'
 import { send } from './delivery.ts'
 
@@ -42,7 +50,28 @@ function forGuest(msg: ServerMessage): ServerMessage | null {
   return msg.type === 'presence:join' ? { ...msg, presence: guestPresence(msg.presence) } : msg
 }
 
+/** What `init` brings that a join reads from Postgres. */
+const READ_AT_JOIN: ReadonlySet<ServerMessage['type']> = new Set([
+  'task',
+  'feedback',
+  'comment',
+  'decision',
+  'decision:deleted',
+  'proposal',
+])
+/** the joins reading it now, and what their rooms heard of it since they began */
+const reads = new Set<{ canvasId: string; heard: ServerMessage[] }>()
+
+/** Keep what the room hears of the lists a join is about to read, until `stop`: the read may have missed it, so the join
+ *  sends it after `init`. Hearing of a record that was read already changes nothing. */
+export function hearWhileReading(canvasId: string): { heard: readonly ServerMessage[]; stop(): void } {
+  const read = { canvasId, heard: [] as ServerMessage[] }
+  reads.add(read)
+  return { heard: read.heard, stop: () => void reads.delete(read) }
+}
+
 export function broadcast(canvasId: string, msg: ServerMessage, excludeClientId?: string) {
+  if (READ_AT_JOIN.has(msg.type)) for (const read of reads) if (read.canvasId === canvasId) read.heard.push(msg)
   /* composed once for the connections that cannot compose, however many they are */
   let legacy: LegacyFrame | undefined
   const composed = (frame: WireFrame) => (legacy ??= legacyFrameOf(canvasId, frame))
@@ -203,7 +232,7 @@ const COMPOSE_AHEAD_MS = 30_000
  *  `pageId`, as `pagesWithHtml` has it, whose pages stay in memory meanwhile. Gathering and
  *  serializing them then does no work per frame. A page or canvas of large frames otherwise holds
  *  the event loop while each is written out and, for a connection that cannot compose, composed. They
- *  are written out on a worker (server/writeOut.ts) and composed one per turn of the event loop. Waiting
+ *  are written out on a worker (server/canvas/frames/writeOut.ts) and composed one per turn of the event loop. Waiting
  *  for the next turn (a resolved promise would not do: Node runs every queued microtask before it
  *  reads any I/O) lets the requests and socket messages that queued meanwhile run between frames.
  *
