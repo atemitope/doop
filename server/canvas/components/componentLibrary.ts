@@ -24,7 +24,6 @@ import { recordUndo, storeRow } from '../../db/writes/journal.ts'
 import { store } from '../store.ts'
 import { heldWorkspace, holdWorkspace } from '../heldWorkspaces.ts'
 import { billingEnabled } from '../../workspaces/billing.ts'
-import { getWorkspace } from '../../workspaces/workspaces.ts'
 
 /**
  * Workspace component libraries: what each library canvas has published, and
@@ -32,7 +31,7 @@ import { getWorkspace } from '../../workspaces/workspaces.ts'
  * is a library while it has published snapshots; it serves the workspace it is
  * in, unless it sits in a private folder: then only that folder (`serves`).
  * Mirrored in memory like components, since frame writes read it.
- * Spec: .context/specs/workspace-component-library.md.
+ * See .context/reference/component-libraries.md.
  */
 
 const published = new Map<string, LibraryComponent[]>()
@@ -128,11 +127,10 @@ export function landingPageOf(canvas: Canvas): string | undefined {
 export function libraryBlock(
   canvas: Pick<Canvas, 'workspaceId'>,
 ): { reason: 'no_workspace' } | { reason: 'plan_required'; workspaceId: string } | null {
-  if (!canvas.workspaceId) return { reason: 'no_workspace' }
-  const workspace = getWorkspace(canvas.workspaceId)
-  if (!workspace) return { reason: 'no_workspace' }
-  const active = heldWorkspace(workspace.id)?.active ?? !billingEnabled()
-  return active ? null : { reason: 'plan_required', workspaceId: workspace.id }
+  const { workspaceId } = canvas
+  if (!workspaceId) return { reason: 'no_workspace' }
+  const active = heldWorkspace(workspaceId)?.active ?? !billingEnabled()
+  return active ? null : { reason: 'plan_required', workspaceId }
 }
 
 export interface Library {

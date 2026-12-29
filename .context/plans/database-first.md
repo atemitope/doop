@@ -16,7 +16,6 @@ change made in the database, only after a restart, and a table loaded at start g
 
 | What                                        | Where                                                                   | Package |
 | ------------------------------------------- | ----------------------------------------------------------------------- | ------- |
-| Workspaces: their names and settings        | `records` in `server/workspaces/workspaces.ts`                          | F       |
 | Custom agents, changes to the built-in ones | `server/workspaces/customAgents.ts`                                     | G       |
 | Skills                                      | `server/workspaces/skills.ts`                                           | G       |
 | Webhooks                                    | `hooks` in `server/integrations/webhooks.ts`                            | G       |
@@ -27,11 +26,9 @@ change made in the database, only after a restart, and a table loaded at start g
 
 ### Read from memory: one canvas, while it is in use
 
-| What                           | Where                                 | Package |
-| ------------------------------ | ------------------------------------- | ------- |
-| Comments                       | `server/canvas/actions/commentLog.ts` | B       |
-| Decisions and memory proposals | `server/canvas/actions/memory.ts`     | B       |
-| Agent tasks and feedback       | `server/canvas/actions/taskLog.ts`    | C       |
+| What        | Where                              | Package |
+| ----------- | ---------------------------------- | ------- |
+| Agent tasks | `server/canvas/actions/taskLog.ts` | C       |
 
 ### Belongs in memory
 
@@ -46,9 +43,12 @@ change made in the database, only after a restart, and a table loaded at start g
 - **D.** So are comments, decisions, tasks, feedback, tokens, style guides, library listings and the canvas row: they
   go to Postgres with the operation that made them ([canvas-writes.md](../reference/canvas-writes.md)).
 - **E.** Folders and groups are read from Postgres.
-- **A2, first part.** So is a workspace's plan (`server/workspaces/workspaceBilling.ts`).
-- **F, first parts.** So are a workspace's members (`server/workspaces/workspaceMembers.ts`), and the frame statuses its
-  canvases go by (`server/canvas/heldWorkspaces.ts`).
+- **A2.** So is what a workspace pays for, from tables of its own (`server/workspaces/workspaceBilling.ts`). Left: drop
+  the old billing columns of `workspaces`, one release later.
+- **B.** So are comments (`server/canvas/actions/comments.ts`), decisions and suggested rules (`memory.ts` beside it).
+- **C, feedback.** So is the feedback on agent tasks (`server/canvas/actions/feedback.ts`).
+- **F, reading.** So are workspaces, their settings and their members (`server/workspaces/workspaces.ts`,
+  `workspaceMembers.ts`). An open canvas holds what it needs of its workspace (`server/canvas/heldWorkspaces.ts`).
 
 ## Rules for every package
 
@@ -76,45 +76,20 @@ change made in the database, only after a restart, and a table loaded at start g
 
 ## Packages
 
-### A2. What a workspace pays for (medium)
+### C. Agent tasks (large)
 
-- **Problem:** the plan is columns on the workspace's row. Only the last subscription is kept, and a plan without
-  Stripe has no place.
-- **Do:** three tables. `stripe_customers` and `stripe_subscriptions` copy what Stripe says, a row for each of its
-  objects. `workspace_subscriptions` says which plan a workspace has; its link to a Stripe subscription is optional, so
-  a plan can be given by hand. A migration copies the columns, which stay for one release.
-- **Self-hosting:** without a Stripe key every workspace is active and nothing has to be set up.
-- **Tests:** `billing.server.test.ts`, `planLimits`, `libraryPlan`, and the migration on a filled database.
-
-### B. Comments and design memory (medium)
-
-- **Problem:** `commentLog.ts` and `memory.ts` hold a canvas's comments, decisions and proposals while it is in use.
-- **Do:** read and write them in Postgres and delete the lists, their loading and their eviction. `work.ts` (what the
-  resident agent picks up next) becomes async here.
-- **Files:** `server/canvas/actions/commentLog.ts`, `comments.ts`, `annotations.ts`, `memory.ts`, `work.ts`,
-  `server/realtime/join.ts`, `server/agents/mcp/tools/collaboration.ts`, the comment and decision parts of
-  `server/db/persist.ts`.
-- **Tests:** `canvasCommentsRoute`, `commentsOnDemand`, `decisions.browser`.
-
-### C. Agent tasks and feedback (large)
-
-- **Problem:** the same for `taskLog.ts`, and claims are settled in memory.
-- **Do:** as in B. Claiming a card or a reply is one `UPDATE … WHERE`. `resumeUntil` (`tasks.ts`) is keyed by the task
-  object today and needs the task's id.
-- **Watch:** `set_status` runs often. Measure a tool call before and after.
-- **Files:** `server/canvas/actions/taskLog.ts`, `tasks.ts`, `cards.ts`, `feedback.ts`, `work.ts`, `server/agents/resident.ts`,
-  `server/agents/mcp/feedback.ts`, `server/canvas/routes/cards.ts`, `server/realtime/join.ts`, the task part of `persist.ts`.
+- **Problem:** `taskLog.ts` keeps an open canvas's cards in memory to change them there, and claims are settled in memory.
+- **Done:** whoever only looks at tasks reads Postgres, and statuses and the progress of jobs are changed there.
+- **Do:** the changes of cards, as comments and feedback do them. Claiming a card is one `UPDATE … WHERE`.
+- **Files:** `server/canvas/actions/taskLog.ts`, `tasks.ts`, `cards.ts`, `work.ts`, `server/agents/resident.ts`,
+  the task part of `persist.ts`.
 - **Tests:** `tasksOnDemand`.
 
-### F. Workspaces (medium)
+### F. Deleting a workspace (small)
 
-- **Problem:** access reads a workspace's sharing and approval settings from Postgres, everything else reads its name and
-  settings in memory, so there are two answers to the same question.
-- **Do:** queries in place of `records`, and `hydrateWorkspaces` goes. The getters become async (`getWorkspace`,
-  `linkSharingAllowed`), so the files that call them change with it.
-- **Watch:** callers that ask in a loop get one query for the whole list.
-- **Also:** deleting a workspace removes its fonts, agents, skills and folders outside its transaction.
-- **Tests:** `workspaces`, `instanceSettings`.
+- **Problem:** its fonts, agents, skills and folders are removed after its transaction, so a failure leaves some behind.
+- **Do:** foreign keys, so Postgres removes them with the workspace.
+- **Tests:** `workspaces`.
 
 ### G. The small lists (small, one pull request each)
 
@@ -133,12 +108,11 @@ change made in the database, only after a restart, and a table loaded at start g
 
 ## Order
 
-| Wave | Packages | Why then                                                           |
-| ---- | -------- | ------------------------------------------------------------------ |
-| 1    | A2       | it takes billing out of `workspaces.ts`, which F then changes      |
-| 2    | F, B     | the most read and the most changed; both touch `join.ts`           |
-| 3    | C, G     | C after B (both change `work.ts` and `join.ts`)                    |
-| 4    | H        | needs the held reads of A2, and members and workspaces read from F |
+| Wave | Packages | Why then                                               |
+| ---- | -------- | ------------------------------------------------------ |
+| 1    | C, F     | C is the largest; F is small                           |
+| 2    | G        | its lists do not depend on each other                  |
+| 3    | H        | holds what a canvas needs, as `heldWorkspaces.ts` does |
 
 ## Queries in one place
 
