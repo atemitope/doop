@@ -1,3 +1,5 @@
+import { user } from './authSchema.ts'
+import type { ReportKind } from '../../shared/contentSafety.ts'
 import type { PrintColor } from '../../shared/printColors.ts'
 import {
   pgTable,
@@ -182,44 +184,36 @@ export const actorContentOutbox = pgTable(
 
 /** A shared workspace: a team's home for canvases. Membership (below) grants
  *  access to every canvas inside it, so a workspace is the org-level unit
- *  the per-canvas invite model never had. Billing is per workspace, per
- *  seat (see shared/billing.ts): the Stripe columns are the mirror of the
- *  subscription, written by the webhook and the post-checkout sync — never
- *  by a UI request directly. Without Stripe configured (self-hosting) the
- *  status column is ignored and every workspace is active. */
+ *  the per-canvas invite model never had. What it pays for is in
+ *  `workspace_subscriptions` (below). */
 export const workspaces = pgTable('workspaces', {
   id: text('id').primaryKey(),
   name: text('name').notNull(),
   ownerId: text('owner_id').notNull(),
-  /** 'inactive' (never paid) | 'trialing' | 'active' | 'past_due' | 'canceled' */
-  status: text('status').notNull().default('inactive'),
-  /** 'team'; null until a plan was chosen */
-  plan: text('plan'),
-  /** 'month' | 'year' */
-  interval: text('interval'),
-  /** the paid seat count Stripe is billing for */
-  seats: integer('seats').notNull().default(0),
   /** the seats the owner chose to pay for: the billed quantity is this or
    *  the member count, whichever is larger, so invites fill bought seats first */
   seatsBought: integer('seats_bought').notNull().default(1),
+  /** From `status` to `billingEventAt`: what it paid for before the tables below, neither read nor
+   *  written any more. Kept for one release, for the servers before it. */
+  status: text('status').notNull().default('inactive'),
+  plan: text('plan'),
+  interval: text('interval'),
+  seats: integer('seats').notNull().default(0),
   stripeCustomerId: text('stripe_customer_id'),
   stripeSubscriptionId: text('stripe_subscription_id'),
-  /** epoch ms the current billing period ends (= the next renewal) */
   currentPeriodEnd: bigint('current_period_end', { mode: 'number' }),
   cancelAtPeriodEnd: boolean('cancel_at_period_end').notNull().default(false),
-  /** when the subscription was last mirrored (epoch s, always growing): a
-   *  server that finds it changed since it asked Stripe must ask again */
   billingEventAt: bigint('billing_event_at', { mode: 'number' }),
   /** who may publish to the workspace's component library: 'admins' (owner and
    *  admins only); anything else, null too, is everyone who can edit the library canvas */
   libraryPublish: text('library_publish'),
   /** 'off': no canvas in it may be shared by link or listed in the Community
-   *  gallery; null allows both (each canvas's owner decides) */
+   *  gallery; anything else, null too, allows both (each canvas's owner decides) */
   linkSharing: text('link_sharing'),
   /** its frame statuses (shared/frameStatuses.ts); null uses the defaults */
   frameStatuses: jsonb('frame_statuses').$type<FrameStatus[]>(),
   /** 'approvers': only folder approvers and the owner/admins mark frames
-   *  approved; null is everyone who can edit the canvas */
+   *  approved; anything else, null too, is everyone who can edit the canvas */
   approvals: text('approvals'),
   /** 'off': its members keep no canvases in their personal space, every new
    *  one is filed here; anything else, null too, allows them */
@@ -227,6 +221,56 @@ export const workspaces = pgTable('workspaces', {
   createdAt: bigint('created_at', { mode: 'number' }).notNull(),
   updatedAt: bigint('updated_at', { mode: 'number' }).notNull(),
 })
+
+/** The Stripe customer a workspace pays as, made the first time it checks out. */
+export const stripeCustomers = pgTable('stripe_customers', {
+  workspaceId: text('workspace_id')
+    .primaryKey()
+    .references(() => workspaces.id, { onDelete: 'cascade' }),
+  /** cus_… */
+  stripeId: text('stripe_id').notNull(),
+  createdAt: bigint('created_at', { mode: 'number' }).notNull(),
+})
+
+/** A subscription as Stripe last answered for it: a copy, never decided here. One that ended stays. */
+export const stripeSubscriptions = pgTable('stripe_subscriptions', {
+  /** sub_… */
+  id: text('id').primaryKey(),
+  /** Stripe's own word: 'active', 'past_due', 'incomplete'… (`workspaceStatusFrom` in shared/billing.ts) */
+  status: text('status').notNull(),
+  /** 'month' | 'year'; null for a price Doop does not sell */
+  interval: text('interval'),
+  /** the seats Stripe is billing for */
+  quantity: integer('quantity').notNull(),
+  /** epoch ms the current billing period ends (= the next renewal) */
+  currentPeriodEnd: bigint('current_period_end', { mode: 'number' }),
+  cancelAtPeriodEnd: boolean('cancel_at_period_end').notNull().default(false),
+})
+
+/** The plans a workspace has had: one for each Stripe subscription, and one for each plan given by
+ *  hand, which lasts until its row is deleted. The live one counts (`readBillings` in
+ *  server/workspaces/workspaceBilling.ts). Without Stripe configured (self-hosting) every workspace
+ *  is active and needs no row here. */
+export const workspaceSubscriptions = pgTable(
+  'workspace_subscriptions',
+  {
+    id: text('id')
+      .primaryKey()
+      .default(sql`gen_random_uuid()`),
+    workspaceId: text('workspace_id')
+      .notNull()
+      .references(() => workspaces.id, { onDelete: 'cascade' }),
+    /** 'team' */
+    plan: text('plan').notNull(),
+    /** null for a plan given by hand */
+    stripeSubscriptionId: text('stripe_subscription_id').references(() => stripeSubscriptions.id),
+    /** who gave it, for a plan given by hand */
+    grantedBy: text('granted_by'),
+    /** epoch ms it was bought or given */
+    createdAt: bigint('created_at', { mode: 'number' }).notNull(),
+  },
+  (table) => [uniqueIndex('workspace_subscriptions_stripe_idx').on(table.workspaceId, table.stripeSubscriptionId)],
+)
 
 /** Who is in a workspace, and as what. The owner IS listed here (role
  *  'owner'), unlike canvas_members — every seat is a row, so the seat count
@@ -463,7 +507,7 @@ export const syncKeys = pgTable(
 )
 
 /** A Storybook a canvas imported components from, kept so it can be synced again
- *  (.context/specs/storybook-import.md, "Sync"). One per canvas and Storybook URL; cold path,
+ *  (.context/reference/storybook.md, "Sync"). One per canvas and Storybook URL; cold path,
  *  read when someone imports or syncs. */
 export const storybookSources = pgTable(
   'storybook_sources',
@@ -580,8 +624,13 @@ export const tasks = pgTable(
     color: text('color').notNull(),
     status: text('status').notNull(),
     startedAt: bigint('started_at', { mode: 'number' }).notNull(),
+    /** when the run this status is a step of began; null for its first one */
+    runStartedAt: bigint('run_started_at', { mode: 'number' }),
     endedAt: bigint('ended_at', { mode: 'number' }),
     auto: boolean('auto').notNull().default(false),
+    /** a job with countable steps (an import): how many are done, of how many */
+    progressDone: integer('progress_done'),
+    progressTotal: integer('progress_total'),
     queuedBy: text('queued_by'),
     claimedAt: bigint('claimed_at', { mode: 'number' }),
     failedAt: bigint('failed_at', { mode: 'number' }),
@@ -1422,3 +1471,47 @@ export const instanceSettings = pgTable('instance_settings', {
   updatedAt: bigint('updated_at', { mode: 'number' }).notNull(),
   updatedBy: text('updated_by'),
 })
+
+export const safetyTerms = pgTable('safety_terms', {
+  userId: text('user_id')
+    .primaryKey()
+    .references(() => user.id, { onDelete: 'cascade' }),
+  version: text('version').notNull(),
+  acceptedAt: bigint('accepted_at', { mode: 'number' }).notNull(),
+})
+
+export const userBlocks = pgTable(
+  'user_blocks',
+  {
+    userId: text('user_id')
+      .notNull()
+      .references(() => user.id, { onDelete: 'cascade' }),
+    blockedId: text('blocked_id')
+      .notNull()
+      .references(() => user.id, { onDelete: 'cascade' }),
+  },
+  (t) => [primaryKey({ columns: [t.userId, t.blockedId] }), index('user_blocks_blocked_idx').on(t.blockedId)],
+)
+
+export const safetyReports = pgTable(
+  'safety_reports',
+  {
+    id: text('id').primaryKey(),
+    reporterId: text('reporter_id')
+      .notNull()
+      .references(() => user.id, { onDelete: 'cascade' }),
+    subjectId: text('subject_id').references(() => user.id, { onDelete: 'set null' }),
+    canvasId: text('canvas_id').notNull(),
+    kind: text('kind').$type<ReportKind>().notNull(),
+    targetId: text('target_id'),
+    reason: text('reason').notNull(),
+    details: text('details').notNull(),
+    createdAt: bigint('created_at', { mode: 'number' }).notNull(),
+    resolvedAt: bigint('resolved_at', { mode: 'number' }),
+    resolvedBy: text('resolved_by').references(() => user.id, { onDelete: 'set null' }),
+  },
+  (t) => [
+    index('safety_reports_queue_idx').on(t.resolvedAt, t.createdAt),
+    index('safety_reports_author_idx').on(t.reporterId, t.createdAt),
+  ],
+)
