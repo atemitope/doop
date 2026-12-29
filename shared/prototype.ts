@@ -39,8 +39,8 @@ const PROTO_TRANSITIONS = [
 export type ProtoTransition = (typeof PROTO_TRANSITIONS)[number]
 
 /** Where an overlay opens: centred in the player (the default), against an
- *  edge or corner of the screen under it, or `anchor`ed to the element that
- *  opened it, its top-left at the trigger's top-left plus
+ *  edge or corner of the screen under it plus the offset, or `anchor`ed to
+ *  the element that opened it, its top-left at the trigger's top-left plus
  *  the offset. */
 const PROTO_OVERLAY_POSITIONS = [
   'center',
@@ -59,7 +59,8 @@ export type OverlayPosition = (typeof PROTO_OVERLAY_POSITIONS)[number]
  *  overlay only, so a dropdown or a popover opens bare. */
 export interface OverlaySettings {
   position: OverlayPosition
-  /** design px from the trigger's top-left to the overlay's; `anchor` only */
+  /** design px right and down (negative: left and up) from where the position
+   *  puts the overlay; always 0,0 when centred */
   offset: { x: number; y: number }
   closeOutside: boolean
   backdrop: boolean
@@ -194,7 +195,7 @@ export function parseInteractions(attrs: InteractionAttrs): Interaction[] {
   function overlayOf(raw: OverlayRaw): OverlaySettings {
     const p = str(raw.position)
     const position = (p && positions.indexOf(p) !== -1 ? p : 'center') as OverlayPosition
-    const offset = (position === 'anchor' && offsetOf(raw.offset)) || { x: 0, y: 0 }
+    const offset = (position !== 'center' && offsetOf(raw.offset)) || { x: 0, y: 0 }
     const closeOutside = flag(raw.closeOutside)
     const backdrop = flag(raw.backdrop)
     return {
@@ -307,7 +308,7 @@ export function overlayValues(
   const o = overlaySettings(i)
   const out: Partial<Record<'position' | 'offset' | 'closeOutside' | 'backdrop', string>> = {}
   if (o.position !== 'center') out.position = o.position
-  if (o.position === 'anchor' && (o.offset.x || o.offset.y)) out.offset = `${o.offset.x},${o.offset.y}`
+  if (o.position !== 'center' && (o.offset.x || o.offset.y)) out.offset = `${o.offset.x},${o.offset.y}`
   if (!o.closeOutside) out.closeOutside = 'false'
   if (o.backdrop !== defaultBackdrop(o.position)) out.backdrop = String(o.backdrop)
   return out
