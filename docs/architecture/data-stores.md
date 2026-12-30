@@ -128,9 +128,8 @@ The diagram shows logical relationships. Check the [schema](../../server/db/sche
 Boot loads no canvas: each loads its metadata when something opens it, and an idle one leaves memory again. An
 actor canvas's components and tokens are read from its actor the first time something needs them. The rest of a canvas stays in Postgres until something needs it. Activity lines are never held: they are read from Postgres when the Activity tab or Home's feed shows them.
 Frame HTML loads per page and is dropped after the page sits unused, a canvas's component revisions load when a write
-or a history read first needs them and go with its last page, and its cards load when it opens
-(or something changes them), to be changed there, and go once it is idle; whoever looks at tasks or cards reads Postgres. Its comments, the feedback on its tasks, Memory decisions and suggested rules are never held: they are read from Postgres each
-time.
+or a history read first needs them and go with its last page. Its comments, agent tasks and cards, the feedback on them, Memory
+decisions and suggested rules are never held: they are read from Postgres each time.
 
 ## Frame HTML
 
@@ -189,6 +188,7 @@ comments, tasks and the rest.
 | Uploads                             | Never deleted                                                             |
 
 Deleting a canvas removes its rows, thumbnails and actor; its uploads stay. Deleting an account deletes the canvases
-only it could reach and takes it off shared ones; its uploads and some per-person rows stay.
+only it could reach, takes it off shared ones and removes what is its alone (keys, connections, webhooks,
+automations, preferences); its uploads stay.
 
 Tables are defined in the drizzle schema under `server/db/`.

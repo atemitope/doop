@@ -67,6 +67,8 @@ export class ApiError extends Error {
   body: Record<string, unknown>
   /** seconds the server asked to wait before trying again (`Retry-After`), when it said */
   retryAfterS?: number
+  /** the request it answered, for a report: its method and its path, with `:id` for each value in it */
+  request?: string
   constructor(status: number, text: string, retryAfterS?: number) {
     super(`${status} ${text}`)
     this.status = status
@@ -119,7 +121,11 @@ export async function req<T>(url: string, init?: RequestInit, route?: string): P
     ...init,
   }
   const res = await reportedFetch(url, asked, route)
-  if (!res.ok) throw new ApiError(res.status, await res.text(), retryAfterOf(res))
+  if (!res.ok) {
+    const error = new ApiError(res.status, await res.text(), retryAfterOf(res))
+    error.request = `${(asked.method ?? 'GET').toUpperCase()} ${route ?? routeOf(url)}`
+    throw error
+  }
   return res.status === 204 ? (undefined as T) : res.json()
 }
 
@@ -296,7 +302,6 @@ export const api = {
   listCanvases: () => call('GET /api/canvases'),
   getCanvas: (id: string) => call('GET /api/canvases/:id', { id }),
   deleteCanvas: (id: string) => call('DELETE /api/canvases/:id', { id }),
-  homeActivity: () => call('GET /api/home/activity'),
   canvasActivity: (id: string) => call('GET /api/canvases/:id/activity', { id }),
   createCanvas: (name: string, workspaceId?: string, folderId?: string) =>
     call('POST /api/canvases', { body: { name, workspaceId, folderId } }),
@@ -573,8 +578,6 @@ export const api = {
     call('POST /api/canvases/:id/components/:componentId/restore', { id: canvasId, componentId, body: { rev } }),
   importComponent: (canvasId: string, sourceCanvasId: string, component: string) =>
     call('POST /api/canvases/:id/components/import', { id: canvasId, body: { sourceCanvasId, component } }),
-  componentRevisions: (canvasId: string, componentId: string) =>
-    call('GET /api/canvases/:id/components/:componentId/revisions', { id: canvasId, componentId }),
   syncComponent: (canvasId: string, componentId: string) =>
     call('POST /api/canvases/:id/components/:componentId/sync', { id: canvasId, componentId }),
   /** `stands`: is the target still where `target` says? */
@@ -612,8 +615,6 @@ export const api = {
     sendWhileBusy(() =>
       call('POST /api/frames/:id/versions/:versionId/restore', { id, versionId, body: { actor: actor() } }),
     ),
-  sendTaskFeedback: (taskId: string, text: string) =>
-    call('POST /api/tasks/:id/feedback', { id: taskId, body: { text } }),
   importPage: (canvasId: string, url: string) =>
     call('POST /api/canvases/:id/import', { id: canvasId, body: { url } }) as Promise<Frame>,
   discoverSitePages: (canvasId: string, url: string) =>
@@ -663,8 +664,6 @@ export const api = {
       id: canvasId,
       body: { title, agents, attachments, scope, runner, requestId: nanoid() },
     }),
-  completeCard: (canvasId: string, cardId: string) =>
-    call('POST /api/canvases/:canvasId/cards/:id/done', { canvasId, id: cardId }),
   retryCard: (canvasId: string, cardId: string) =>
     call('POST /api/canvases/:canvasId/cards/:id/retry', { canvasId, id: cardId, body: { requestId: nanoid() } }),
   stopCard: (canvasId: string, cardId: string) =>
@@ -689,7 +688,6 @@ export const api = {
   moveComment: (commentId: string, anchor: CommentAnchorInput, stands: () => boolean) =>
     sendWhileBusy(() => call('PATCH /api/comments/:id/anchor', { id: commentId, body: anchor }), stands),
   retryComment: (commentId: string) => call('POST /api/comments/:id/retry', { id: commentId }),
-  retryTaskFeedback: (feedbackId: string) => call('POST /api/feedback/:id/retry', { id: feedbackId }),
   /* automations: scheduled pulls and agent tasks */
   listAutomations: () => call('GET /api/automations'),
   getAutomation: (id: string) => call('GET /api/automations/:id', { id }),

@@ -1,7 +1,7 @@
 import { awaited, swallow, stopRetryDelays, writeCounts, waitForWrites } from './writes/lifecycle.ts'
 import { componentCount, componentWritePending, pendingComponentWrites } from './writes/componentQueue.ts'
 import { forgetRevisionsFiled, noteStored } from './writes/componentRows.ts'
-import { canvasColumns, holdFolder, insertColumns, insertCopiedFrames } from './writes/canvasRow.ts'
+import { canvasColumns, insertColumns, insertCopiedFrames, pendingActorRevoke } from './writes/canvasRow.ts'
 import type { RowBatch } from './writes/rowBatch.ts'
 import {
   queueVersionWrite,
@@ -36,11 +36,12 @@ import {
   or,
   sql,
 } from 'drizzle-orm'
+import { answered } from './guardedPool.ts'
 import { db, type Db } from './index.ts'
-import { pendingActorRevoke } from '../workspaces/accessReads.ts'
 import { fileActorOutline } from '../canvas/actor/actorBackend.ts'
 import { noteActorCanvases } from '../canvas/actor/actorFrames.ts'
 import { backendNamed, backendOf } from '../canvas/canvasBackend.ts'
+import { setPublication } from './publication.ts'
 import { committing, forgetOwed, inCanvasOrder } from './writes/commitQueue.ts'
 import * as t from './schema.ts'
 import { agentKeyOf } from '../../shared/agentIdentity.ts'
@@ -120,7 +121,7 @@ export async function writeCanvasAccess(
   change: CanvasAccessChange,
 ): Promise<{ linkClosed: boolean; unlisted: boolean; token: string | null }> {
   return db.transaction(async (tx) => {
-    /* rows are locked workspace, folder, canvas: the order a workspace's sharing policy takes
+    /* rows are locked workspace, then canvas: the order a workspace's sharing policy takes
        its row and its canvases' in (server/workspaces/workspaces.ts `setLinkSharing`), so the two never
        wait on each other. Which workspace is read first, without a lock */
     const [filed] = await tx
@@ -136,9 +137,6 @@ export async function writeCanvasAccess(
           .where(eq(t.workspaces.id, workspaceId))
           .for('share')
       : []
-    /* a folder it is filed in is held too: one deleted meanwhile takes no canvas
-       (server/workspaces/folders.ts `deleteFolder` takes the same row) */
-    if (change.folderId) await holdFolder(tx, change.folderId)
     const [row] = await tx
       .select({ workspaceId: t.canvases.workspaceId, linkAccess: t.canvases.linkAccess })
       .from(t.canvases)
@@ -183,18 +181,12 @@ export async function claimCanvasRow(canvasId: string, ownerId: string): Promise
  *  every canvas a request can see has a row to decide its access from. */
 export function insertCanvas(c: Canvas): Promise<void> {
   noteActorSettings(c)
-  return awaited(insertCanvasRow(insertColumns(c)))
+  return awaited(insertCanvasIn(db, c))
 }
 
-/* a canvas made in a folder holds the folder's row as a move into it does (`writeCanvasAccess`),
-   so one deleted since the request checked it takes no canvas */
-async function insertCanvasRow(row: ReturnType<typeof insertColumns>): Promise<void> {
-  const { folderId } = row
-  if (!folderId) return void (await db.insert(t.canvases).values(row))
-  await db.transaction(async (tx) => {
-    await holdFolder(tx, folderId)
-    await tx.insert(t.canvases).values(row)
-  })
+/** The same in the caller's transaction, beside rows of its own. */
+export async function insertCanvasIn(tx: Pick<Db, 'insert'>, c: Canvas): Promise<void> {
+  await tx.insert(t.canvases).values(insertColumns(c))
 }
 
 /** List a canvas in the Community gallery or describe it again (keeping its first listing date),
@@ -406,9 +398,14 @@ export function deleteLibraryComponent(rows: RowBatch, canvasId: string, id: str
   rows.drop(t.libraryComponents, { canvasId, id })
 }
 
-export async function loadLibraryComponents(): Promise<LibraryComponent[]> {
-  const rows = await db.select().from(t.libraryComponents).orderBy(t.libraryComponents.name)
-  return rows.map(({ code, nested, ...row }) => ({ ...row, ...(code ? { code } : {}), ...(nested ? { nested } : {}) }))
+/** The canvases of a workspace that have published a library. */
+export async function libraryCanvasIds(workspaceId: string): Promise<string[]> {
+  const rows = await db
+    .selectDistinct({ id: t.canvases.id })
+    .from(t.canvases)
+    .innerJoin(t.libraryComponents, eq(t.libraryComponents.canvasId, t.canvases.id))
+    .where(eq(t.canvases.workspaceId, workspaceId))
+  return rows.map((row) => row.id)
 }
 
 export function saveGuideline(rows: RowBatch, canvasId: string, doc: GuidelineDoc) {
@@ -877,39 +874,32 @@ function taskRow(canvasId: string, task: AgentTask): typeof t.tasks.$inferInsert
   }
 }
 
-/** Store a card, which is in memory while its canvas is (server/canvas/actions/taskLog.ts). */
-export function saveTask(rows: RowBatch, canvasId: string, task: AgentTask) {
-  rows.put(t.tasks, taskRow(canvasId, task), [
-    'endedAt',
-    'auto',
-    'progressDone',
-    'progressTotal',
-    'status',
-    'agentName',
-    'agentKey',
-    'color',
-    'claimedAt',
-    'failedAt',
-    'failureReason',
-    'pipeline',
-    'stage',
-    /* a repo card handed from the person's own agent to the Doop Agent changes it */
-    'payload',
-    'frameIds',
-    'reply',
-    'ranOn',
-  ])
-}
-
-/* What an agent says it works on (its statuses) and a job's progress are never in memory: a change reads what is there,
+/* Tasks (cards, what an agent says it works on, a job's progress) are never in memory: a change reads what is there,
    locked, and stores what it becomes. */
 
-/** An agent's open work, newest first, or one piece of work, open or not. Never a card. Changes that name the agent
- *  go one after the other. */
-export type WorkOf = { agent: Pick<Actor, 'name' | 'agentKey'>; id?: string } | { agent?: undefined; id: string }
+/** What a change is about: an agent's open tasks, the cards it took among them; one task, open or not; or every open
+ *  card of the canvas, taken or not. Newest first. Changes of one agent's go one after the other, and so do those of
+ *  the canvas's cards. */
+export type WorkOf =
+  | { agent: Pick<Actor, 'name' | 'agentKey'>; id?: string }
+  | { agent?: undefined; id: string }
+  | 'cards'
 
 /** What to store, given the work as it is: what changed of it, and what is new. It may be asked twice. */
 export type DecideWork = (work: AgentTask[]) => AgentTask[]
+
+/** What the last try of a change stored, and in which transaction. It may have landed though its answer got lost: the
+ *  next try asks Postgres, and then answers the same instead of deciding again. */
+export interface Tried {
+  transaction?: string
+  tasks?: AgentTask[]
+}
+
+/** What a change stored, and the same tasks as they are: others may have changed them since, when its answer got lost. */
+export interface ChangedWork {
+  stored: AgentTask[]
+  now: AgentTask[]
+}
 
 const agentsTasks = (canvasId: string, agent: Pick<Actor, 'name' | 'agentKey'>) =>
   and(
@@ -918,18 +908,33 @@ const agentsTasks = (canvasId: string, agent: Pick<Actor, 'name' | 'agentKey'>) 
     eq(sql`coalesce(${t.tasks.agentKey}, ${t.tasks.agentName})`, agentKeyOf(agent)),
   )
 
+const oneTask = (canvasId: string, id: string) => and(eq(t.tasks.id, id), eq(t.tasks.canvasId, canvasId))
+
+const openCards = (canvasId: string) =>
+  and(eq(t.tasks.canvasId, canvasId), isNull(t.tasks.endedAt), isNotNull(t.tasks.queuedBy))
+
 type WorkTx = Pick<Db, 'select' | 'insert' | 'execute'>
 
-async function changeWorkIn(tx: WorkTx, canvasId: string, { agent, id }: WorkOf, decide: DecideWork) {
-  /* an agent sends calls side by side: without this, each would find nothing open, and leave a task of its own open */
-  if (agent) await tx.execute(sql`select pg_advisory_xact_lock(hashtext(${`work:${canvasId}:${agentKeyOf(agent)}`}))`)
-  const those = id ? and(eq(t.tasks.id, id), eq(t.tasks.canvasId, canvasId)) : agent && agentsTasks(canvasId, agent)
-  const work = await tx
-    .select()
-    .from(t.tasks)
-    .where(and(those, isNull(t.tasks.queuedBy)))
-    .orderBy(desc(t.tasks.startedAt))
-    .for('update')
+async function changeWorkIn(
+  tx: WorkTx,
+  canvasId: string,
+  of: WorkOf,
+  decide: DecideWork,
+  tried: Tried,
+): Promise<ChangedWork> {
+  const { agent, id } = of === 'cards' ? {} : of
+  const line = of === 'cards' ? 'cards' : agent && `agent:${agentKeyOf(agent)}`
+  /* calls come side by side: without this, two that each find nothing open would both add a task */
+  if (line) await tx.execute(sql`select pg_advisory_xact_lock(hashtext(${`work:${canvasId}:${line}`}))`)
+  const those = id ? oneTask(canvasId, id) : agent ? agentsTasks(canvasId, agent) : openCards(canvasId)
+  const work = await tx.select().from(t.tasks).where(those).orderBy(desc(t.tasks.startedAt)).for('update')
+  /* the last try held the same locks, so it is over by now (a new task has none, but keeps its id) */
+  if (tried.tasks && tried.transaction && (await landed(tx, tried.transaction))) {
+    const ids = tried.tasks.map(({ id }) => id)
+    const rows = await tx.select().from(t.tasks).where(inArray(t.tasks.id, ids)).for('update')
+    const now = new Map(rows.map((row) => [row.id, taskFromRow(row)]))
+    return { stored: tried.tasks, now: ids.flatMap((taskId) => now.get(taskId) ?? []) }
+  }
   const changed: AgentTask[] = []
   for (const task of decide(work.map(taskFromRow))) {
     const row = storable(taskRow(canvasId, task))
@@ -937,15 +942,52 @@ async function changeWorkIn(tx: WorkTx, canvasId: string, { agent, id }: WorkOf,
       .insert(t.tasks)
       .values(row)
       .onConflictDoUpdate({ target: t.tasks.id, set: row })
-      .returning()
-    if (saved) changed.push(taskFromRow(saved))
+      .returning({ ...getTableColumns(t.tasks), transaction: sql<string>`pg_current_xact_id()::text` })
+    if (!saved) continue
+    changed.push(taskFromRow(saved))
+    tried.transaction = saved.transaction
   }
-  return changed
+  tried.tasks = changed
+  return { stored: changed, now: changed }
 }
 
-/** Change what an agent works on, unless the canvas is deleted. Answers what was stored. */
-export const changeWork = (canvasId: string, of: WorkOf, decide: DecideWork): Promise<AgentTask[]> =>
-  db.transaction(async (tx) => ((await holdCanvas(tx, canvasId)) ? changeWorkIn(tx, canvasId, of, decide) : []))
+/** Store a new card in the caller's transaction, beside the row that waits for it (Slack, Linear, automations). */
+export async function insertCardIn(tx: Pick<Db, 'insert'>, canvasId: string, card: AgentTask): Promise<void> {
+  await tx.insert(t.tasks).values(storable(taskRow(canvasId, card)))
+}
+
+/** Fail the cards among these that are still open, in the caller's transaction. */
+export async function failCardsIn(tx: Pick<Db, 'update'>, ids: string[], failureReason: string): Promise<void> {
+  await tx
+    .update(t.tasks)
+    .set({ failedAt: Date.now(), failureReason })
+    .where(and(inArray(t.tasks.id, ids), isNull(t.tasks.endedAt)))
+}
+
+async function landed(tx: WorkTx, transaction: string): Promise<boolean> {
+  const { rows } = await tx.execute(sql`select pg_xact_status(${transaction}::xid8) as status`)
+  return rows[0]?.status === 'committed'
+}
+
+/** Change tasks, unless the canvas is deleted. Without an answer it is tried once more; who goes on trying after that
+ *  hands in the same `tried` each time. */
+export async function changeWork(
+  canvasId: string,
+  of: WorkOf,
+  decide: DecideWork,
+  tried: Tried = {},
+): Promise<ChangedWork> {
+  const change = () =>
+    db.transaction(async (tx) =>
+      (await holdCanvas(tx, canvasId)) ? changeWorkIn(tx, canvasId, of, decide, tried) : { stored: [], now: [] },
+    )
+  try {
+    return await change()
+  } catch (error) {
+    if (answered(error)) throw error
+    return change()
+  }
+}
 
 /** `changeWork` as part of an operation's commit; `changed` hears what was stored. */
 export function changeWorkWith(
@@ -953,9 +995,10 @@ export function changeWorkWith(
   canvasId: string,
   of: WorkOf,
   decide: DecideWork,
-  changed: (tasks: AgentTask[]) => void,
+  changed: (work: ChangedWork) => void,
 ) {
-  rows.inSteps(async (tx) => changed(await changeWorkIn(tx, canvasId, of, decide)))
+  const tried: Tried = {}
+  rows.inSteps(async (tx) => changed(await changeWorkIn(tx, canvasId, of, decide, tried)))
 }
 
 /** Has the agent said what it works on, or taken a card, and not finished it? */
@@ -1021,27 +1064,26 @@ function feedbackFromRow(row: typeof t.feedback.$inferSelect): TaskFeedback {
   }
 }
 
-/** A canvas's newest tasks (and every card still on its board, however old: the cap bounds
+/** A canvas's newest tasks (and every card not finished, however old: the cap bounds
  *  history, never open work), newest first. */
 export async function readTasks(canvasId: string): Promise<AgentTask[]> {
-  const [newest, openCards] = await Promise.all([
+  const [newest, cards] = await Promise.all([
     db.select().from(t.tasks).where(eq(t.tasks.canvasId, canvasId)).orderBy(desc(t.tasks.startedAt)).limit(LOG_CAP),
-    db
-      .select()
-      .from(t.tasks)
-      .where(and(eq(t.tasks.canvasId, canvasId), isNull(t.tasks.endedAt), isNotNull(t.tasks.queuedBy))),
+    db.select().from(t.tasks).where(openCards(canvasId)),
   ])
   const ids = new Set(newest.map((row) => row.id))
-  const older = openCards.filter((row) => !ids.has(row.id)).sort((a, b) => b.startedAt - a.startedAt)
+  const older = cards.filter((row) => !ids.has(row.id)).sort((a, b) => b.startedAt - a.startedAt)
   return [...newest, ...older].map(taskFromRow)
 }
 
 export async function readTask(canvasId: string, id: string): Promise<AgentTask | undefined> {
-  const [row] = await db
-    .select()
-    .from(t.tasks)
-    .where(and(eq(t.tasks.id, id), eq(t.tasks.canvasId, canvasId)))
+  const [row] = await db.select().from(t.tasks).where(oneTask(canvasId, id))
   return row && taskFromRow(row)
+}
+
+/** A canvas's cards that are not finished, newest first. */
+export async function readOpenCards(canvasId: string): Promise<AgentTask[]> {
+  return (await db.select().from(t.tasks).where(openCards(canvasId)).orderBy(desc(t.tasks.startedAt))).map(taskFromRow)
 }
 
 /* Feedback is never in memory: a look at it reads it, and a change is one write that answers what it stored or changed. */
@@ -1165,7 +1207,7 @@ export async function canvasesWithOpenTasks(): Promise<Set<string>> {
   return new Set(rows.map((row) => row.canvasId))
 }
 
-/** Of these canvases (every canvas, when not given), the ones with a board card no agent has
+/** Of these canvases (every canvas, when not given), the ones with a card no agent has
  *  claimed yet that a resident agent may pick up: not a repo card queued for the person's own
  *  agent (`payload.outside`). */
 export async function canvasesWithWaitingCards(canvasIds?: readonly string[]): Promise<Set<string>> {
@@ -1211,7 +1253,7 @@ export async function canvasesWithWaitingFeedback(canvasIds: readonly string[]):
  * At boot, before anything reads a canvas's tasks: work the last process left half done ends
  * the way a person can see. A status task still open closes (no agent of that process will
  * post again); a server-side job (an import) it was running fails, its last word saying so; a
- * board card an agent had claimed pauses as failed for a person to retry. Feedback an agent had
+ * card an agent had claimed pauses as failed for a person to retry. Feedback an agent had
  * taken and not finished fails too, retryable.
  */
 export async function settleInterruptedWork(now = Date.now()): Promise<void> {
@@ -1611,9 +1653,6 @@ export interface Hydrated {
 
 const LOG_CAP = 100
 
-/* every column but the retired inline history, which is most of the table's bytes */
-const { legacyHistory: _legacyHistory, ...componentColumns } = getTableColumns(t.components)
-
 /** What boot reads: no canvas (each is read when something opens it, `store.open`), only the
  *  comments still anchored the old way. */
 export async function hydrate(): Promise<Hydrated> {
@@ -1630,26 +1669,28 @@ export async function anyCanvas(): Promise<boolean> {
   return row !== undefined
 }
 
-/** One canvas: its row, its frames without their HTML, members, components, tokens and guidelines.
+/** One canvas: its row, its frames without their HTML, members, components, tokens, guidelines and
+ *  what it has published (publication.ts).
  *  What `store.open` reads for a canvas that is not in memory. Undefined when it has no row. */
 export async function readCanvas(canvasId: string): Promise<Canvas | undefined> {
-  const [[c], frameRows, guidelineRows, componentRows, tokenRows, memberRows] = await Promise.all([
+  const [[c], frameRows, guidelineRows, componentRows, tokenRows, memberRows, libraryRows] = await Promise.all([
     db.select().from(t.canvases).where(eq(t.canvases.id, canvasId)),
     /* every column but html: frame HTML is most of the database and loads
        per canvas when something needs it (store.load) */
     db.select(frameMetaColumns).from(t.frames).where(eq(t.frames.canvasId, canvasId)),
     db.select().from(t.guidelines).where(eq(t.guidelines.canvasId, canvasId)).orderBy(t.guidelines.name),
-    db
-      .select(componentColumns)
-      .from(t.components)
-      .where(eq(t.components.canvasId, canvasId))
-      .orderBy(t.components.name),
+    db.select().from(t.components).where(eq(t.components.canvasId, canvasId)).orderBy(t.components.name),
     db
       .select()
       .from(t.designTokens)
       .where(eq(t.designTokens.canvasId, canvasId))
       .orderBy(t.designTokens.order, t.designTokens.name),
     db.select().from(t.canvasMembers).where(eq(t.canvasMembers.canvasId, canvasId)).orderBy(t.canvasMembers.addedAt),
+    db
+      .select()
+      .from(t.libraryComponents)
+      .where(eq(t.libraryComponents.canvasId, canvasId))
+      .orderBy(t.libraryComponents.name),
   ])
 
   if (!c) return undefined
@@ -1704,6 +1745,14 @@ export async function readCanvas(canvasId: string): Promise<Canvas | undefined> 
     noteStored(read)
     ;(canvas.components ??= []).push(read)
   }
+  setPublication(
+    canvas,
+    libraryRows.map(({ code, nested, ...row }) => ({
+      ...row,
+      ...(code ? { code } : {}),
+      ...(nested ? { nested } : {}),
+    })),
+  )
   for (const g of guidelineRows) {
     ;(canvas.guidelines ??= []).push({
       name: g.name,
